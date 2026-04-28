@@ -8,9 +8,12 @@ Confidence approach:
   while model self-estimates can be overconfident and inconsistent.
 - Trade-offs: this method may flag some correct outputs for review when retrieval is thin,
   but that false-positive bias is safer than silently auto-classifying uncertain tickets.
+- We also retry transient LLM API failures with bounded exponential backoff so temporary
+  transport/provider issues do not incorrectly route tickets as failed workflow outcomes.
 """
 
 import re
+import time
 from config import client, MODEL, MAX_TOKENS, MAX_HISTORY_MESSAGES
 from tools import TOOLS, execute_tool
 from prompts import SYSTEM_PROMPT
@@ -20,6 +23,8 @@ REQUIRED_FIELDS = ("CATEGORY", "PRIORITY", "ASSIGNED_TEAM", "SUMMARY")
 ALLOWED_CATEGORIES = {"network", "software", "hardware", "access", "other"}
 ALLOWED_PRIORITIES = {"low", "medium", "high", "critical"}
 ALLOWED_TEAMS = {"L1", "L2", "L3", "security"}
+MAX_LLM_RETRIES = 3
+INITIAL_RETRY_DELAY_SECONDS = 1.0
 
 
 def _prune_history(history_list):
@@ -76,19 +81,41 @@ def _build_confidence(result, raw_response, last_tool_result):
     return confidence_score, signals, needs_human_review
 
 
+def _create_message_with_retry(messages):
+    """Call the model API with bounded exponential backoff."""
+    attempt = 0
+    delay_seconds = INITIAL_RETRY_DELAY_SECONDS
+    last_error = None
+
+    while attempt < MAX_LLM_RETRIES:
+        try:
+            return client.messages.create(
+                model=MODEL,
+                max_tokens=MAX_TOKENS,
+                system=SYSTEM_PROMPT,
+                tools=TOOLS,
+                messages=messages,
+            )
+        except Exception as exc:  # Keep broad to catch provider/network transient failures.
+            last_error = exc
+            attempt += 1
+            if attempt >= MAX_LLM_RETRIES:
+                break
+            time.sleep(delay_seconds)
+            delay_seconds *= 2
+
+    raise RuntimeError(
+        f"LLM call failed after {MAX_LLM_RETRIES} attempts: {last_error}"
+    ) from last_error
+
+
 def triage_ticket(ticket_text, ticket_id, conversation_history):
     """Process a single ticket through the triage loop."""
 
     conversation_history.append({"role": "user", "content": ticket_text})
     last_tool_result = ""
 
-    response = client.messages.create(
-        model=MODEL,
-        max_tokens=MAX_TOKENS,
-        system=SYSTEM_PROMPT,
-        tools=TOOLS,
-        messages=conversation_history,
-    )
+    response = _create_message_with_retry(messages=conversation_history)
 
     while response.stop_reason == "tool_use":
         tool_block = next(b for b in response.content if b.type == "tool_use")
@@ -114,13 +141,7 @@ def triage_ticket(ticket_text, ticket_id, conversation_history):
 
         _prune_history(conversation_history)
 
-        response = client.messages.create(
-            model=MODEL,
-            max_tokens=MAX_TOKENS,
-            system=SYSTEM_PROMPT,
-            tools=TOOLS,
-            messages=conversation_history,
-        )
+        response = _create_message_with_retry(messages=conversation_history)
 
     raw_response = _extract_text_response(response)
     conversation_history.append({"role": "assistant", "content": response.content})
