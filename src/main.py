@@ -40,7 +40,13 @@ def main():
         ),
     ]
 
-    results = {"succeeded": 0, "failed": 0, "errors": []}
+    results = {
+        "succeeded": 0,
+        "failed": 0,
+        "needs_human_review": 0,
+        "auto_classified": 0,
+        "errors": [],
+    }
 
     for ticket_id, ticket_text in tickets:
         try:
@@ -49,12 +55,21 @@ def main():
             result = triage_ticket(ticket_text, ticket_id, conversation_history)
             print(json.dumps(result, indent=2))
             results["succeeded"] += 1
+            if result.get("needs_human_review", False):
+                results["needs_human_review"] += 1
+            else:
+                results["auto_classified"] += 1
         except Exception as e:
             logger.error(f"Failed to process {ticket_id}: {e}")
             results["failed"] += 1
             results["errors"].append({"ticket_id": ticket_id, "error": str(e)})
 
-    print(f"\nBatch complete: {results['succeeded']} succeeded, {results['failed']} failed")
+    print(
+        "\nBatch complete: "
+        f"{results['succeeded']} succeeded, {results['failed']} failed, "
+        f"{results['auto_classified']} auto-classified, "
+        f"{results['needs_human_review']} flagged for human review"
+    )
 
 
 if __name__ == "__main__":
