@@ -1,5 +1,13 @@
 """Main entry point for batch IT helpdesk ticket triage.
 
+Confidence approach:
+- Confidence is computed per ticket in the agent from deterministic signals
+  (schema completeness, enum validity, and retrieval evidence).
+- We isolate conversation history per ticket so those signals reflect only the
+  current ticket and are not contaminated by prior tickets in the batch.
+- Trade-offs: we lose potential cross-ticket context reuse, but gain predictable
+  and safer confidence-based routing for production triage.
+
 Run with:
 ```
 python main.py
@@ -14,9 +22,6 @@ logger = logging.getLogger(__name__)
 
 
 def main():
-
-    conversation_history = []
-
     tickets = [
         (
             "TKT-001",
@@ -40,6 +45,7 @@ def main():
     for ticket_id, ticket_text in tickets:
         try:
             print(f"\nProcessing {ticket_id}...")
+            conversation_history = []
             result = triage_ticket(ticket_text, ticket_id, conversation_history)
             print(json.dumps(result, indent=2))
             results["succeeded"] += 1
